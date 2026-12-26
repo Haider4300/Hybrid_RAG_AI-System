@@ -9,5 +9,5 @@ faiss-cpu
 pymupdf
 python-docx
 python-multipart
-duckduckgo-search
+ddgs
 pydantic

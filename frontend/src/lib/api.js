@@ -71,9 +71,10 @@ export async function askQuestionStream(question, chatId, { onRoute, onToken, on
 
 // ─── Documents ────────────────────────────────────────────────────────────────
 
-export async function uploadDocument(file) {
+export async function uploadDocument(file, chatId = null) {
   const form = new FormData();
   form.append('file', file);
+  if (chatId) form.append('chat_id', chatId);   // the file belongs to this chat only
   const res = await fetch(`${API_BASE}/documents/upload`, {
     method: 'POST',
     body: form,
@@ -86,8 +87,9 @@ export async function uploadDocument(file) {
   return res.json();
 }
 
-export async function listDocuments() {
-  const res = await fetch(`${API_BASE}/documents`);
+export async function listDocuments(chatId = null) {
+  const q   = chatId ? `?chat_id=${encodeURIComponent(chatId)}` : '';
+  const res = await fetch(`${API_BASE}/documents${q}`);
   if (!res.ok) throw new Error('Failed to fetch documents');
   return res.json();
 }

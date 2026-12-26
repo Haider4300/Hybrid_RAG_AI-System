@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   checkHealth,
   askQuestion,
@@ -74,6 +76,34 @@ const TypingDots = () => (
   </div>
 );
 
+/** The AI often writes <br> inside table cells; turn it into a real line break
+ *  (other HTML stays disabled for safety). */
+function remarkBr() {
+  const walk = (node) => {
+    if (!node.children) return;
+    node.children = node.children.map(ch =>
+      ch.type === 'html' && /^<br\s*\/?>$/i.test(ch.value.trim()) ? { type: 'break' } : (walk(ch), ch));
+  };
+  return (tree) => walk(tree);
+}
+
+/** Styles for markdown in assistant answers (bold, lists, tables, code) */
+const MD_COMPONENTS = {
+  p:      ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+  strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
+  ul:     ({ children }) => <ul className="list-disc pl-5 mb-2 space-y-1">{children}</ul>,
+  ol:     ({ children }) => <ol className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>,
+  h1:     ({ children }) => <h3 className="font-semibold text-base mt-2 mb-1">{children}</h3>,
+  h2:     ({ children }) => <h3 className="font-semibold text-base mt-2 mb-1">{children}</h3>,
+  h3:     ({ children }) => <h4 className="font-semibold mt-2 mb-1">{children}</h4>,
+  a:      ({ href, children }) => <a href={href} target="_blank" rel="noreferrer" className="text-indigo-300 underline">{children}</a>,
+  code:   ({ children }) => <code className="bg-slate-900/70 px-1 py-0.5 rounded text-[0.85em]">{children}</code>,
+  pre:    ({ children }) => <pre className="bg-slate-900/70 p-3 rounded-lg overflow-x-auto mb-2">{children}</pre>,
+  table:  ({ children }) => <div className="overflow-x-auto mb-2"><table className="border-collapse text-xs">{children}</table></div>,
+  th:     ({ children }) => <th className="border border-slate-600 px-2 py-1 bg-slate-700/60 text-left font-semibold">{children}</th>,
+  td:     ({ children }) => <td className="border border-slate-600 px-2 py-1 align-top">{children}</td>,
+};
+
 /** Single message bubble */
 const MessageBubble = ({ msg, expandedSources, onToggleSources }) => {
   const isUser = msg.role === 'user';
@@ -86,7 +116,15 @@ const MessageBubble = ({ msg, expandedSources, onToggleSources }) => {
         isUser ? 'bg-indigo-600 text-white rounded-br-sm' : 'bg-slate-800 rounded-bl-sm'
       }`}>
         {/* Message text */}
-        <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.content}</p>
+        {isUser ? (
+          <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.content}</p>
+        ) : (
+          <div className="text-sm leading-relaxed break-words">
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBr]} components={MD_COMPONENTS}>
+              {(msg.content || '').replace(/【(\d+)(?:[^】]*)】/g, '[$1]')}
+            </ReactMarkdown>
+          </div>
+        )}
 
         {/* Route badge (assistant only) */}
         {!isUser && (
@@ -196,6 +234,16 @@ export default function App() {
   const fileInputRef   = useRef(null);
   const inputAreaRef   = useRef(null);
 
+  // Show only the documents of the given chat (each chat has its own files)
+  const loadChatDocs = useCallback((chatId) => {
+    if (!chatId) { setUploadedFiles([]); return; }
+    listDocuments(chatId).then(docs => {
+      setUploadedFiles(docs.map(d => ({
+        id: d.id, filename: d.filename, file_type: d.file_type, status: d.status || 'ready',
+      })));
+    }).catch(console.error);
+  }, []);
+
   // ── Initialise ──────────────────────────────────────────────────────────────
   useEffect(() => {
     const savedId = localStorage.getItem('lastChatId');
@@ -210,9 +258,10 @@ export default function App() {
       if (target) {
         setCurrentChatId(target.id);
         setMessages(target.messages.map(normalizeMsg));
+        loadChatDocs(target.id);   // documents of the opened chat only
       }
     }).catch(console.error);
-  }, []);
+  }, [loadChatDocs]);
 
   useEffect(() => {
     if (currentChatId) localStorage.setItem('lastChatId', currentChatId);
@@ -278,7 +327,15 @@ export default function App() {
       }
       try {
         showToast(`📤 Uploading ${file.name}…`, 'loading');
-        const doc = await uploadDocument(file);
+        let chatId = currentChatId;
+        if (!chatId) {                       // no chat yet: create one for this file
+          const chat = await createChat();
+          chatId = chat.id;
+          setCurrentChatId(chatId);
+          setChats(prev => [chat, ...prev]);
+          setMessages([]);
+        }
+        const doc = await uploadDocument(file, chatId);
         setUploadedFiles(prev => [...prev, {
           id:        doc.id,
           filename:  doc.filename,
@@ -292,7 +349,7 @@ export default function App() {
       }
     }
     setIsUploading(false);
-  }, []);
+  }, [currentChatId]);
 
   const handleRemoveFile = useCallback((docId) => {
     setUploadedFiles(prev => prev.filter(f => f.id !== docId));
@@ -316,7 +373,7 @@ export default function App() {
       setChats(prev => [chat, ...prev]);
       setCurrentChatId(chat.id);
       setMessages([]);
-      setUploadedFiles([]);
+      setUploadedFiles([]);          // a new chat starts with no documents
       setError(null);
     } catch (err) { setError(err.message); }
   }, []);
@@ -332,17 +389,17 @@ export default function App() {
         const r = ROUTE_FIX[m.route] || m.route || m.sourceType || 'general';
         return { ...m, id: `m${i}`, route: r, sourceType: r };
       }));
-      setUploadedFiles([]);
+      loadChatDocs(chat.id);         // show this chat's documents
       setError(null);
     } catch (err) { setError(err.message); }
-  }, []);
+  }, [loadChatDocs]);
 
   const handleDeleteChat = useCallback(async (chatId, e) => {
     e.stopPropagation();
     try {
       await deleteChat(chatId);
       setChats(prev => prev.filter(c => c.id !== chatId));
-      if (currentChatId === chatId) { setCurrentChatId(null); setMessages([]); }
+      if (currentChatId === chatId) { setCurrentChatId(null); setMessages([]); setUploadedFiles([]); }
     } catch (err) { setError(err.message); }
   }, [currentChatId]);
 
